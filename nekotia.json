@@ -1,0 +1,19 @@
+{
+  // kotatsu: the hybrid desktop — floating and tiled windows, workspaces, overview, launcher.
+  // It speaks the window protocol (sdk/Nekotia.Gui/Protocol.cs) through WindowServer; applications use App.
+  "name": "kotatsu",
+  "target": "user",
+  "sources": [
+    "../../sdk/Nekotia.Sdk/Attributes.cs",
+    "../../sdk/Nekotia.Sdk/Intrinsics.cs",
+    "../../sdk/Nekotia.Sdk/Debug.cs",
+    "../../sdk/Nekotia.Sdk/Maths.cs",
+    "../../sdk/Nekotia.Sdk/Text.cs",
+    "../../sdk/Nekotia.User",
+    "../../sdk/Nekotia.Gui",
+    "."
+  ],
+  "output": "../../build/user/kotatsu/gen",
+  "lineDirectives": true,
+  "defines": ["NEKOTIA", "NEKOTIA_USER"]
+}

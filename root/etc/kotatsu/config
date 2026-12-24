@@ -1,0 +1,50 @@
+# kotatsu — the desktop's settings. Mod+Ctrl+R reads them again (`workspaces` and `start` count only at the start).
+# Your own lines go to /mnt/kotatsu.conf: it is read after this file, line by line over it, and /mnt survives a restart.
+
+mod super            # super or alt: the key written as Mod below
+gap 10               # pixels between windows and around them
+workspaces 4         # 1…9
+animations on
+tiling off           # how a workspace starts: on = tiled, off = floating
+
+# start /bin/term    # programs to open with the desktop
+
+# bind KEYS ACTION [ARGUMENT]; the action `none` frees the keys
+bind Mod+Return      spawn /bin/term
+bind Ctrl+Alt+T      spawn /bin/term
+bind Mod+E           spawn /bin/files
+bind Mod+Space       launcher
+bind Mod+W           overview
+bind Mod+Q           close
+bind Alt+F4          close
+bind Mod+T           tiling
+bind Mod+V           float
+bind Mod+M           maximize
+bind Mod+F           fullscreen
+bind Mod+N           minimize
+
+# the focused window: snap when floating, swap places when tiled
+bind Mod+Left        left
+bind Mod+Right       right
+bind Mod+Up          up
+bind Mod+Down        down
+bind Mod+Minus       shrink
+bind Mod+Equal       grow
+bind Mod+J           next
+bind Mod+K           previous
+
+bind Mod+1           workspace 1
+bind Mod+2           workspace 2
+bind Mod+3           workspace 3
+bind Mod+4           workspace 4
+bind Mod+PageUp      workspace previous
+bind Mod+PageDown    workspace next
+bind Mod+Ctrl+1      send 1
+bind Mod+Ctrl+2      send 2
+bind Mod+Ctrl+3      send 3
+bind Mod+Ctrl+4      send 4
+bind Mod+Ctrl+PageUp    send previous
+bind Mod+Ctrl+PageDown  send next
+
+bind Mod+Ctrl+R      reload
+bind Mod+Ctrl+Q      exit
