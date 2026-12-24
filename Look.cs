@@ -221,7 +221,7 @@ public static unsafe class Look
     {
         if (Has(name, "term"))
             return IconTerminal;
-        if (Has(name, "files"))
+        if (Has(name, "file"))
             return IconFiles;
         if (Has(name, "browser") || Has(name, "netsurf"))
             return IconBrowser;
