@@ -4,6 +4,8 @@
 //   Wm          where windows are: workspaces, snapping, tiling, focus
 //   Motion      springs; Compositor and Paint: drawing; Look: colours, sizes, fonts, icons
 //   Bar, Launcher, Switcher, Overview, Pointer, Wallpaper: what is on screen besides windows
+//   Sound, Toasts, Carry, Lock: the volume, notifications, dragging between programs, the lock screen
+//   Picture, Secret: PNG and BMP files; the lock screen's password
 //   Config      /etc/kotatsu/config, /mnt/kotatsu.conf
 //
 // Applications talk to it by the window protocol (sdk/Nekotia.Gui/Protocol.cs), like to nekowm.
@@ -17,7 +19,8 @@ namespace Kotatsu;
 /// What the pointer can be over. Close, Maximize and Minimize are in the order of the title's buttons.
 public enum Area
 {
-    None, Content, Title, Close, Maximize, Minimize, Edge, Bar, Cat, Space, Task, Layout, OverviewButton, Thumb, ThumbClose, Cell,
+    None, Content, Title, Close, Maximize, Minimize, Edge, Bar, Cat, Space, Task, Volume, Layout, OverviewButton, Thumb, ThumbClose, Cell,
+    Toast, SoundPanel,
 }
 
 public static unsafe class Shell
@@ -64,6 +67,8 @@ public static unsafe class Shell
     static Rect _resizeFrom;
     static bool _resizeRatio;            // the divider of a tiled workspace
 
+    static ulong _lastInput;             // for `lock-after`
+
     static bool _awake;                  // something may move: take a step
 
     public static int Clamp(int v, int min, int max) => max < min || v < min ? min : v > max ? max : v;
@@ -100,6 +105,7 @@ public static unsafe class Shell
             return Fail("cannot open /dev/input", r);
         }
         Paint.Start(Width);
+        WindowServer.Name = "kotatsu";
         if (!Look.Start() || !WindowServer.Start(Width, Height)) {
             bool fonts = Look.Large != null;
             _input->Close();
@@ -115,10 +121,14 @@ public static unsafe class Shell
         Wallpaper.Start(Width, Height);
         Pointer.Start();
         Overview.Start();
+        Sound.Start();
+        Toasts.Start();
+        Lock.Start();
         Bar.Start();
         Launcher.Start();
         Switcher.Start();
         Config.Load(true);
+        Wallpaper.Apply();
         Wm.Start();
         Compositor.DamageAll();
         Run(stats);
@@ -152,13 +162,20 @@ public static unsafe class Shell
         ulong mhz = stats ? CpuMhz() : 1;
         ulong now = Time.UptimeMs(), nextFrame = 0, lastStep = now, reported = now;
         long minute = -1;
+        _lastInput = now;
         while (!_quit) {
             now = Time.UptimeMs();
             bool busy = _awake || !Compositor.Dirty->IsEmpty;
-            long timeout = Bar.Tick(now);
+            long timeout = Bar.Tick(now), sound = Sound.Tick(now), toasts = Toasts.Tick(now);
+            if (sound < timeout)
+                timeout = sound;
+            if (toasts < timeout)
+                timeout = toasts;
+            if (Config.LockAfter > 0 && !Lock.Open && now - _lastInput >= (ulong)Config.LockAfter * 60000)
+                Lock.Engage();
             if (timeout > 1000)
                 timeout = 1000;
-            busy |= !Compositor.Dirty->IsEmpty;
+            busy |= _awake || !Compositor.Dirty->IsEmpty;
             if (busy)
                 timeout = now >= nextFrame ? 0 : (long)(nextFrame - now);   // gather input until the next vblank
             fds[0].Fd = _input->Fd;
@@ -180,6 +197,7 @@ public static unsafe class Shell
             if (Clock.Now() / 60 != minute) {
                 minute = Clock.Now() / 60;
                 Bar.Changed();
+                Lock.MinutePassed();
             }
 
             now = Time.UptimeMs();
@@ -216,6 +234,9 @@ public static unsafe class Shell
         }
         moving |= Launcher.Step(seconds);
         moving |= Switcher.Step(seconds);
+        moving |= Sound.Step(seconds);
+        moving |= Toasts.Step(seconds);
+        moving |= Lock.Step(seconds);
         Rect before = PreviewRect();
         bool preview = Motion.Step(_preview, seconds), shade = Motion.Step(_previewAlpha, seconds, 0.02);
         if (preview || shade) {
@@ -254,6 +275,19 @@ public static unsafe class Shell
             case ServerEvent.Resized:
                 Wm.Resized(i);
                 break;
+            case ServerEvent.Notify: {
+                ServerNote* note = WindowServer.Note(i);
+                Toasts.Add(note->Title, note->Body, Look.IconBell, note->Window);
+                break;
+            }
+            case ServerEvent.DragStart:
+                // Only the window the pointer is held in: nobody can start one behind the user's back.
+                if (_grab == i && (_buttons & 1) != 0 && !Lock.Open && !Carry.Active) {
+                    SendPointer(i, Protocol.PointerButton, 0, 0);
+                    _grab = -1;
+                    Carry.Begin();
+                }
+                break;
             case ServerEvent.MoveRequest:
                 if (Wm.Alive(i)) {
                     Rect f = Wm.Wins[i].Float;
@@ -280,6 +314,30 @@ public static unsafe class Shell
         if (Overview.Selected == i)
             Overview.Selected = -1;
         Switcher.Forget(i);
+        Carry.Forget(i);
+        Toasts.Forget(i);
+    }
+
+    /// Ends everything that is under way with the pointer or open over the windows: the screen is being locked.
+    public static void LetGo()
+    {
+        EndDrag();
+        Carry.Cancel();
+        if (Launcher.Open)
+            Launcher.Close();
+        if (Overview.Open)
+            Overview.Close();
+        Switcher.Finish(false);
+        Sound.Close();
+        if (_grab >= 0)
+            SendPointer(_grab, Protocol.PointerButton, 0, 0);
+        if (_over >= 0)
+            WindowServer.SendPointer(_over, Protocol.PointerLeave, 0, 0, 0, 0, _mods);
+        _grab = _over = -1;
+        Pressed = _superAlone = false;
+        HoverArea = Area.None;
+        HoverIndex = -1;
+        Pointer.SetShape(Pointer.Arrow);
     }
 
     /// Starts a program; a thread waits for it, so that it does not stay behind as a zombie.
@@ -328,10 +386,16 @@ public static unsafe class Shell
             case Act.Reload:
                 Config.Load(false);
                 Launcher.LoadEntries();
+                Wallpaper.Apply();
                 Wm.Arrange();
                 Compositor.DamageAll();
                 break;
             case Act.Exit: _quit = true; break;
+            case Act.Lock: Lock.Engage(); break;
+            case Act.Password: Lock.ChoosePassword(); break;
+            case Act.Louder: Sound.Change(1); break;
+            case Act.Quieter: Sound.Change(-1); break;
+            case Act.Mute: Sound.Mute(); break;
             default: break;
         }
         UpdateHover();
@@ -341,6 +405,7 @@ public static unsafe class Shell
 
     static void OnInput(InputEvent* e)
     {
+        _lastInput = Time.UptimeMs();
         switch (e->Type)
         {
             case InputEvent.Key:
@@ -366,6 +431,19 @@ public static unsafe class Shell
         bool down = e->Pressed != 0;
         ushort code = e->Code;
         _mods = (byte)(e->Mods & (Keys.ModShift | Keys.ModCtrl | Keys.ModAlt));
+        if (Lock.Open) {
+            // Nothing but the lock screen hears the keyboard; the key that opens it does not reach a window either.
+            if (code == Keys.LeftSuper || code == Keys.RightSuper) {
+                _super = down;
+            } else if (down) {
+                _swallowed = code;
+                Lock.OnKey(code, e->Codepoint, (byte)(_mods | (_super ? Keys.ModSuper : 0)));
+            } else if (code == _swallowed) {
+                _swallowed = 0;
+            }
+            _superAlone = false;
+            return;
+        }
         if (code == Keys.LeftSuper || code == Keys.RightSuper) {
             if (down && !_super)
                 _superAlone = true;
@@ -408,6 +486,11 @@ public static unsafe class Shell
             CancelDrag();
             return;
         }
+        if (code == Keys.Escape && Carry.Active) {
+            Carry.Cancel();
+            UpdateHover();
+            return;
+        }
         for (int k = 0; k < Config.BindingCount; k++) {
             Binding* b = &Config.Bindings[k];
             if (!Config.Matches(b, code, _mods))
@@ -418,7 +501,8 @@ public static unsafe class Shell
                     return;
             }
             // Holding the key down repeats what is done in steps, nothing else.
-            if (repeat && b->Action != Act.Shrink && b->Action != Act.Grow && b->Action != Act.Next && b->Action != Act.Previous)
+            if (repeat && b->Action != Act.Shrink && b->Action != Act.Grow && b->Action != Act.Next && b->Action != Act.Previous
+                && b->Action != Act.Louder && b->Action != Act.Quieter)
                 return;
             if (b->Action == Act.Spawn)
                 Launch(b->Path, b->Args);
@@ -441,6 +525,12 @@ public static unsafe class Shell
 
     // ---------------------------------------------------------------- pointer
 
+    public static Area AreaAt(int x, int y, out int index)
+    {
+        int edges = 0;
+        return HitTest(x, y, out index, out edges);
+    }
+
     /// What is under the pointer.
     static Area HitTest(int x, int y, out int index, out int edges)
     {
@@ -448,6 +538,11 @@ public static unsafe class Shell
         edges = 0;
         if (Bar.Visible && y < Look.BarHeight)
             return Bar.HitTest(x, y, out index);
+        if (Sound.Contains(x, y))
+            return Area.SoundPanel;
+        index = Toasts.At(x, y);
+        if (index >= 0)
+            return Area.Toast;
         if (Overview.Open)
             return Overview.HitTest(x, y, out index);
         for (int k = Wm.StackCount - 1; k >= 0; k--) {
@@ -490,6 +585,8 @@ public static unsafe class Shell
             Bar.Changed();
         } else if (HoverArea == Area.Cell) {
             Overview.DamageStrip();
+        } else if (HoverArea == Area.Toast) {
+            Toasts.DamageAt(HoverIndex);
         } else if (HoverArea == Area.Thumb || HoverArea == Area.ThumbClose) {
             Compositor.Add(Compositor.SeenRect(HoverIndex).Inflate(44));
         } else if (HoverArea >= Area.Close && HoverArea <= Area.Minimize && HoverIndex >= 0) {
@@ -509,7 +606,7 @@ public static unsafe class Shell
 
     public static void UpdateHover()
     {
-        if (Dragging >= 0 || Resizing >= 0 || _grab >= 0)
+        if (Dragging >= 0 || Resizing >= 0 || _grab >= 0 || Carry.Active || Sound.Holding || Lock.Open)
             return;
         int index = -1, edges = 0;
         Area area = Launcher.Contains(PointerX, PointerY) ? Area.None : HitTest(PointerX, PointerY, out index, out edges);
@@ -543,11 +640,23 @@ public static unsafe class Shell
         y = Clamp(y, 0, Height - 1);
         if (x == PointerX && y == PointerY)
             return;
+        Carry.PointerMoves();
         Compositor.Add(Pointer.Bounds());
         PointerX = x;
         PointerY = y;
         Compositor.Add(Pointer.Bounds());
+        Carry.PointerMoves();
+        if (Lock.Open)
+            return;
         Bar.PointerMoved(x, y);
+        if (Carry.Active) {
+            Carry.Move();
+            return;
+        }
+        if (Sound.Holding) {
+            Sound.Drag(x);
+            return;
+        }
 
         if (_candidate >= 0 && (Distance(x, _pressX) > DragThreshold || Distance(y, _pressY) > DragThreshold))
             BeginMove();
@@ -574,8 +683,12 @@ public static unsafe class Shell
 
     static void OnWheel(int notches)
     {
+        if (Lock.Open)
+            return;
         if (Launcher.Open)
             Launcher.Wheel(notches);
+        else if (HoverArea == Area.Volume || HoverArea == Area.SoundPanel)
+            Sound.Change(notches > 0 ? -1 : 1);
         else if (Overview.Open || HoverArea >= Area.Bar && HoverArea <= Area.OverviewButton)
             Wm.GoTo(Wm.Current + (notches > 0 ? 1 : -1));
         else if (_over >= 0)
@@ -586,6 +699,8 @@ public static unsafe class Shell
     {
         uint bit = 1u << button;
         _buttons = down ? _buttons | bit : _buttons & ~bit;
+        if (Lock.Open)
+            return;
         if (down)
             Press(button);
         else
@@ -607,10 +722,12 @@ public static unsafe class Shell
             if (HoverArea == Area.Cat)
                 return;   // the cat closes what it opened
         }
-        if (Dragging >= 0 || Resizing >= 0 || Overview.Dragged >= 0)
+        if (Dragging >= 0 || Resizing >= 0 || Overview.Dragged >= 0 || Carry.Active || Sound.Holding)
             return;
         UpdateHover();
         int i = HoverIndex;
+        if (HoverArea != Area.Volume && HoverArea != Area.SoundPanel)
+            Sound.Close();
         if (button == 0 && HoverArea != Area.Content && HoverArea != Area.None) {
             Pressed = true;
             DamageHover();
@@ -660,6 +777,14 @@ public static unsafe class Shell
                 if (button == 0)
                     BeginResize(i, _hoverEdges);
                 break;
+            case Area.SoundPanel:
+                if (button == 0)
+                    Sound.Press(PointerX);
+                break;
+            case Area.Volume:
+                if (button == 2)
+                    Sound.Mute();
+                break;
             case Area.Task:
                 if (button == 2)
                     WindowServer.SendClose(i);
@@ -681,6 +806,21 @@ public static unsafe class Shell
         if (button == 0 && Pressed) {
             Pressed = false;
             DamageHover();
+        }
+        if (Carry.Active) {
+            if (button == 0) {
+                Carry.Drop();
+                UpdateHover();
+            }
+            return;
+        }
+        if (Sound.Holding) {
+            if (button == 0) {
+                Sound.Holding = false;
+                Compositor.DamageAll();
+                UpdateHover();
+            }
+            return;
         }
         if (_grab >= 0) {
             SendPointer(_grab, Protocol.PointerButton, (uint)button, 0);
@@ -721,6 +861,12 @@ public static unsafe class Shell
                 break;
             case Area.Cat:
                 Launcher.Toggle();
+                break;
+            case Area.Volume:
+                Sound.Toggle();
+                break;
+            case Area.Toast:
+                Toasts.Click(i);
                 break;
             case Area.Layout:
                 Wm.ToggleTiling();
@@ -840,11 +986,11 @@ public static unsafe class Shell
         if (Wm.InTiling(i)) {   // its tile stays free while it is carried
             Motion.Go(&w->Seen, new Rect(PointerX - (int)(_holdX * w->Target.W), PointerY - _holdY, w->Target.W, w->Target.H));
         }
-        Carry(w);
+        Stick(w);
     }
 
     /// The carried window sticks to the pointer; only its size may still be changing.
-    static void Carry(Win* w)
+    static void Stick(Win* w)
     {
         double wide = w->Seen.R.V - w->Seen.X.V, tall = w->Seen.B.V - w->Seen.Y.V;
         double toWide = w->Seen.R.To - w->Seen.X.To, toTall = w->Seen.B.To - w->Seen.Y.To;

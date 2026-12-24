@@ -6,6 +6,8 @@ gap 10               # pixels between windows and around them
 workspaces 4         # 1…9
 animations on
 tiling off           # how a workspace starts: on = tiled, off = floating
+lock-after never     # lock the screen after so many minutes without input
+wallpaper none       # a PNG or BMP picture (up to 62 characters of path); dropping one on the wallpaper sets it too
 
 # start /bin/term    # programs to open with the desktop
 
@@ -45,6 +47,14 @@ bind Mod+Ctrl+3      send 3
 bind Mod+Ctrl+4      send 4
 bind Mod+Ctrl+PageUp    send previous
 bind Mod+Ctrl+PageDown  send next
+
+bind Mod+L           lock
+bind Mod+F10         mute
+bind Mod+F11         quieter
+bind Mod+F12         louder
+bind VolumeMute      mute
+bind VolumeDown      quieter
+bind VolumeUp        louder
 
 bind Mod+Ctrl+R      reload
 bind Mod+Ctrl+Q      exit

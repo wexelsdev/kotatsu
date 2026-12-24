@@ -8,7 +8,7 @@ namespace Kotatsu;
 public enum Act
 {
     None, Spawn, Launcher, Overview, Close, Tiling, Float, Maximize, Fullscreen, Minimize, Left, Right, Up, Down, Shrink, Grow,
-    Next, Previous, Workspace, Send, Reload, Exit,
+    Next, Previous, Workspace, Send, Reload, Exit, Lock, Password, Louder, Quieter, Mute,
 }
 
 public unsafe struct Binding
@@ -31,10 +31,14 @@ public static unsafe class Config
     public static int Gap = 10;
     public static int Workspaces = 4;
     public static bool Tiling;
+    public static int LockAfter;     // minutes without input, 0 = never
+    public static byte* Wallpaper;   // a picture's path, empty = the painted one
     public static Binding* Bindings;
     public static int BindingCount;
 
     static byte* _word;   // the parser's current word
+    static int _bad;      // the first line that made no sense, 0 = none
+    static bool _badUser;
 
     /// A whole small file, NUL-terminated (free it), or null.
     public static byte* ReadText(string path)
@@ -58,11 +62,21 @@ public static unsafe class Config
         if (Bindings == null) {
             Bindings = Memory.NewArray<Binding>(MaxBindings);
             _word = Memory.NewArray<byte>(64);
+            Wallpaper = Memory.NewArray<byte>(64);
         }
+        Wallpaper[0] = 0;
+        LockAfter = 0;
+        _bad = 0;
         BindingCount = 0;
         bool system = Apply(SystemPath, first), user = Apply(UserPath, first);
         if (!system && !user)
             Console.WriteLine("kotatsu: no /etc/kotatsu/config: only the mouse and the Super key work");
+        if (_bad > 0) {
+            byte* text = stackalloc byte[96];
+            Text t = new Text(text, 96);
+            t.Write($"line {_bad} of {(_badUser ? UserPath : SystemPath)} is not understood");
+            Toasts.Say("Settings", text, Look.IconReload);
+        }
     }
 
     static bool Apply(string path, bool first)
@@ -83,8 +97,13 @@ public static unsafe class Config
             }
             byte after = *end;
             *end = 0;
-            if (!Line(line, first))
+            if (!Line(line, first)) {
                 Console.WriteLine($"{path}: line {number} is not understood");
+                if (_bad == 0) {
+                    _bad = number;
+                    _badUser = Str.Equals(Str.Bytes(path), UserPath);
+                }
+            }
             number++;
             line = after == 0 ? end : end + 1;
         }
@@ -159,12 +178,66 @@ public static unsafe class Config
             Motion.Enabled = !Str.Equals(_word, "off");
             return true;
         }
+        if (Str.Equals(_word, "wallpaper")) {
+            Rest(p, Wallpaper);
+            if (Str.Equals(Wallpaper, "none"))
+                Wallpaper[0] = 0;
+            return true;
+        }
+        if (Str.Equals(_word, "lock-after")) {
+            Word(ref p);
+            LockAfter = Str.Equals(_word, "never") ? 0 : Shell.Clamp(Number(), 0, 1440);
+            return true;
+        }
         if (Str.Equals(_word, "tiling")) {
             Word(ref p);
             Tiling = Str.Equals(_word, "on");
             return true;
         }
         return false;
+    }
+
+    /// Writes `wallpaper PATH` into the user's settings in place of the old line; everything else there stays.
+    public static long SaveWallpaper(byte* path)
+    {
+        const int Room = 16384;
+        FileStat st = default;
+        long r = File.Stat(UserPath, out st);
+        if (r >= 0 && st.Size > Room - 256)
+            return Process.ErrNoMemory;
+        byte* old = ReadText(UserPath);
+        if (r >= 0 && old == null)
+            return Process.ErrNotFound;
+        byte* made = (byte*)Memory.AllocZeroed(Room);
+        Text t = new Text(made, Room);
+        for (byte* p = old; p != null && *p != 0;) {
+            byte* word = p;
+            while (*word == ' ' || *word == '\t')
+                word++;
+            bool drop = Str.StartsWith(word, "wallpaper ") || Str.StartsWith(word, "wallpaper\t");
+            bool end = false;
+            for (; *p != 0 && !end; p++) {
+                end = *p == '\n';
+                if (!drop)
+                    t.WriteChar(*p);
+            }
+        }
+        if (t.Length > 0 && made[t.Length - 1] != '\n')
+            t.WriteChar((byte)'\n');
+        t.Write("wallpaper ");
+        t.Write(path);
+        t.WriteChar((byte)'\n');
+        long fd = File.Open(UserPath, File.Write | File.Create | File.Truncate);
+        r = fd;
+        if (fd >= 0) {
+            r = File.WriteBytes((int)fd, made, (ulong)t.Length);
+            File.Close((int)fd);
+            if (r >= 0)
+                r = r == t.Length ? 0 : Process.ErrNoMemory;
+        }
+        Memory.Free(old);
+        Memory.Free(made);
+        return r;
     }
 
     static void Rest(byte* p, byte* output)
@@ -243,7 +316,7 @@ public static unsafe class Config
         return true;
     }
 
-    const string ActionNames = "spawn launcher overview close tiling float maximize fullscreen minimize left right up down shrink grow next previous workspace send reload exit ";
+    const string ActionNames = "spawn launcher overview close tiling float maximize fullscreen minimize left right up down shrink grow next previous workspace send reload exit lock password louder quieter mute ";
 
     static Act Action(byte* name)
     {
@@ -312,6 +385,12 @@ public static unsafe class Config
             return Keys.End;
         if (Str.Equals(name, "Delete"))
             return Keys.Delete;
+        if (Str.Equals(name, "VolumeUp"))
+            return 0x130;
+        if (Str.Equals(name, "VolumeDown"))
+            return 0x12E;
+        if (Str.Equals(name, "VolumeMute"))
+            return 0x120;
         if (Str.Equals(name, "Minus"))
             return 0x0C;
         if (Str.Equals(name, "Equal"))

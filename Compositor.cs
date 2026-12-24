@@ -111,6 +111,13 @@ public static unsafe class Compositor
     {
         Canvas* b = Back;
         b->SetClip(r);
+        if (Lock.Covers) {
+            Lock.Draw(b);
+            if (overlays)
+                Pointer.Draw(b);
+            b->ResetClip();
+            return;
+        }
         int first = FirstVisible(r);
         if (first < 0) {
             uint frost = Motion.Alpha(Overview.Amount->V);
@@ -132,8 +139,12 @@ public static unsafe class Compositor
         if (Bar.Visible && r.Y < Look.BarHeight)
             Bar.Draw(b);
         if (overlays) {
+            Toasts.Draw(b);
+            Sound.Draw(b);
             Launcher.Draw(b);
             Switcher.Draw(b);
+            Carry.Draw(b);
+            Lock.Draw(b);
             Pointer.Draw(b);
         }
         b->ResetClip();

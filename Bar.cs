@@ -26,6 +26,11 @@ public static unsafe class Bar
         _tasks = Memory.NewArray<Rect>(WindowServer.MaxWindows);
         _ground = Memory.New<Canvas>();
         *_ground = Canvas.Create(Shell.Width, Look.BarHeight);
+        NewWallpaper();
+    }
+
+    public static void NewWallpaper()
+    {
         Paint.Frost(Wallpaper.Sharp, Area(), _ground, Look.Bar, 190);
     }
 
@@ -41,9 +46,14 @@ public static unsafe class Bar
 
     static Rect ClockRect() => new Rect(Shell.Width - 150, 0, 150, Look.BarHeight);
 
-    static Rect OverviewRect() => new Rect(Shell.Width - 150 - 32, 4, 32, Look.BarHeight - 8);
+    public static Rect VolumeRect() => new Rect(Shell.Width - 150 - 32, 4, 32, Look.BarHeight - 8);
 
-    static Rect LayoutRect() => new Rect(Shell.Width - 150 - 64, 4, 32, Look.BarHeight - 8);
+    /// The buttons left of the clock; without a sound device they move up.
+    static Rect ButtonRect(int n) => new Rect(Shell.Width - 150 - 32 * (n + (Sound.Available ? 1 : 0)), 4, 32, Look.BarHeight - 8);
+
+    static Rect OverviewRect() => ButtonRect(1);
+
+    static Rect LayoutRect() => ButtonRect(2);
 
     static bool Listed(int i) => Wm.Alive(i) && Wm.Wins[i].Workspace == Wm.Current;
 
@@ -96,6 +106,8 @@ public static unsafe class Bar
                 return Kotatsu.Area.Space;
             }
         }
+        if (Sound.Available && x >= VolumeRect().X && x < VolumeRect().Right)
+            return Kotatsu.Area.Volume;
         if (x >= LayoutRect().X && x < LayoutRect().Right)
             return Kotatsu.Area.Layout;
         if (x >= OverviewRect().X && x < OverviewRect().Right)
@@ -208,6 +220,12 @@ public static unsafe class Bar
         Look.Icon(b, Wm.Tiled[Wm.Current] ? Look.IconTiled : Look.IconFloating, layout.X + 16, middle, Wm.Tiled[Wm.Current] ? Look.Accent : Look.TextQuiet);
         Back(b, overview, Kotatsu.Area.OverviewButton, -1, Overview.Open);
         Look.Icon(b, Look.IconOverview, overview.X + 16, middle, Overview.Open ? Look.Accent : Look.TextQuiet);
+
+        if (Sound.Available) {
+            Rect volume = VolumeRect();
+            Back(b, volume, Kotatsu.Area.Volume, -1, Sound.Open);
+            Look.Icon(b, Sound.Icon(), volume.X + 16, middle, Sound.Open ? Look.Accent : Look.TextQuiet);
+        }
 
         // clock
         byte* text = stackalloc byte[32];

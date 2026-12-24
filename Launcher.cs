@@ -58,7 +58,7 @@ public static unsafe class Launcher
         _count = 0;
         byte* text = Config.ReadText("/etc/kotatsu/apps");
         byte* p = text;
-        while (p != null && *p != 0 && _count < MaxEntries - 5) {
+        while (p != null && *p != 0 && _count < MaxEntries - 7) {
             Entry* e = &_entries[_count];
             *e = default;
             bool comment = *p == '#';
@@ -87,6 +87,8 @@ public static unsafe class Launcher
         Memory.Free(text);
         AddAction("Window overview", Act.Overview, Look.IconOverview);
         AddAction("Toggle tiling", Act.Tiling, Look.IconTiled);
+        AddAction("Lock screen", Act.Lock, Look.IconLock);
+        AddAction("Lock password", Act.Password, Look.IconLock);
         AddAction("Reload settings", Act.Reload, Look.IconReload);
         AddAction("Exit desktop", Act.Exit, Look.IconExit);
     }

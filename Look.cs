@@ -21,12 +21,14 @@ public static unsafe class Look
     public static SmoothFont* Small;    // 12 px
     public static SmoothFont* Ui;       // 14 px
     public static SmoothFont* Large;    // 22 px
+    public static SmoothFont* Digits;   // 84 px, 0…9 and the colon: the lock screen's clock
 
     // icons: 20 × 20 masks
     public const int IconSize = 20;
     public const int IconApp = 0, IconTerminal = 1, IconFiles = 2, IconBrowser = 3, IconMonitor = 4, IconClock = 5,
         IconPaint = 6, IconTiled = 7, IconFloating = 8, IconOverview = 9, IconExit = 10, IconReload = 11, IconSearch = 12,
-        IconRun = 13, IconCount = 14;
+        IconRun = 13, IconSilent = 14, IconQuiet = 15, IconLoud = 16, IconLock = 17, IconPicture = 18, IconBell = 19,
+        IconCount = 20;
     static Canvas* _icons;
 
     static SmoothFont* LoadFont(string path)
@@ -42,6 +44,9 @@ public static unsafe class Look
         Large = LoadFont("/usr/share/fonts/rubik-22.nkf");
         if (Small == null || Ui == null || Large == null)
             return false;
+        Digits = LoadFont("/usr/share/fonts/kotatsu-clock-84.nkf");
+        if (Digits == null)
+            Digits = Large;
         _icons = Memory.NewArray<Canvas>(IconCount);
         for (int i = 0; i < IconCount; i++) {
             _icons[i] = Canvas.Create(IconSize, IconSize);
@@ -131,6 +136,45 @@ public static unsafe class Look
             case IconRun:
                 Paint.Triangle(c, 6, 4, 16, 10, 6, 16, W);
                 break;
+            case IconSilent:
+            case IconQuiet:
+            case IconLoud:
+                c->FillRoundRect(new Rect(2, 7, 5, 6), 1, W);
+                Paint.Triangle(c, 4, 10, 10.5, 3.6, 10.5, 16.4, W);
+                if (icon == IconSilent) {
+                    c->LineAA(13, 8, 17, 12, S, W);
+                    c->LineAA(13, 12, 17, 8, S, W);
+                    break;
+                }
+                for (int ring = 0; ring < (icon == IconLoud ? 2 : 1); ring++) {
+                    double r = 4 + ring * 3.2;
+                    for (int n = -3; n < 3; n++) {
+                        double a0 = n * 0.3, a1 = (n + 1) * 0.3;
+                        c->LineAA(9.5 + r * Maths.Cos(a0), 10 + r * Maths.Sin(a0), 9.5 + r * Maths.Cos(a1), 10 + r * Maths.Sin(a1), 1.5, W);
+                    }
+                }
+                break;
+            case IconLock:
+                c->FillRoundRect(new Rect(4, 9, 12, 8), 2, W);
+                c->LineAA(6.5, 9, 6.5, 6.5, S, W);
+                c->LineAA(13.5, 9, 13.5, 6.5, S, W);
+                c->LineAA(6.5, 6.5, 8.4, 3.9, S, W);
+                c->LineAA(13.5, 6.5, 11.6, 3.9, S, W);
+                c->LineAA(8.4, 3.9, 11.6, 3.9, S, W);
+                break;
+            case IconPicture:
+                Box(c, 3, 4, 17, 16, S);
+                c->FillCircle(7.3, 8, 1.5, W);
+                c->LineAA(4, 14.5, 8.5, 10.5, S, W);
+                c->LineAA(8.5, 10.5, 11, 13, S, W);
+                c->LineAA(11, 13, 13.2, 10.8, S, W);
+                c->LineAA(13.2, 10.8, 16.5, 14, S, W);
+                break;
+            case IconBell:
+                c->FillCircle(10, 8, 4.4, W);
+                Paint.Triangle(c, 10, 1, 3.4, 14, 16.6, 14, W);
+                c->FillCircle(10, 16, 1.8, W);
+                break;
             default:   // a paw
                 c->FillCircle(10, 13, 3.8, W);
                 c->FillCircle(4.4, 9.6, 1.9, W);
@@ -191,17 +235,18 @@ public static unsafe class Look
     }
 
     /// The cat's face: `look` moves its eyes, `open` 1…0 closes them.
-    public static void Cat(Canvas* c, double cx, double cy, double s, uint color, uint eyes, double lookX, double lookY, double open)
+    public static void Cat(Canvas* c, double cx, double cy, double s, uint color, uint eyes, double lookX, double lookY, double open,
+        uint alpha = 255)
     {
-        Paint.Triangle(c, cx - s * 0.98, cy - s * 0.1, cx - s * 0.86, cy - s * 1.35, cx - s * 0.12, cy - s * 0.8, color);
-        Paint.Triangle(c, cx + s * 0.98, cy - s * 0.1, cx + s * 0.86, cy - s * 1.35, cx + s * 0.12, cy - s * 0.8, color);
-        c->FillCircle(cx, cy, s, color);
+        Paint.Triangle(c, cx - s * 0.98, cy - s * 0.1, cx - s * 0.86, cy - s * 1.35, cx - s * 0.12, cy - s * 0.8, color, alpha);
+        Paint.Triangle(c, cx + s * 0.98, cy - s * 0.1, cx + s * 0.86, cy - s * 1.35, cx + s * 0.12, cy - s * 0.8, color, alpha);
+        c->FillCircle(cx, cy, s, color, alpha);
         for (int side = -1; side <= 1; side += 2) {
             double ex = cx + side * s * 0.4 + lookX, ey = cy - s * 0.02 + lookY;
             if (open > 0.5)
-                c->FillCircle(ex, ey, s * 0.17, eyes);
+                c->FillCircle(ex, ey, s * 0.17, eyes, alpha);
             else
-                c->LineAA(ex - s * 0.18, ey, ex + s * 0.18, ey, 1.2, eyes);
+                c->LineAA(ex - s * 0.18, ey, ex + s * 0.18, ey, s < 20 ? 1.2 : s * 0.07, eyes, alpha);
         }
     }
 }

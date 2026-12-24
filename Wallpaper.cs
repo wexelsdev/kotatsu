@@ -1,4 +1,5 @@
 // Dusk behind a mountain that happens to be a cat asleep: painted once at start for whatever size the screen has.
+// Or a picture from a file (`wallpaper` in the settings), which covers the screen.
 using Nekotia;
 using Nekotia.Gui;
 using Nekotia.User;
@@ -11,7 +12,8 @@ public static unsafe class Wallpaper
     public static Canvas* Frosted;   // blurred and darkened: the overview's background
     public static Canvas* Small;     // for the workspace strip
 
-    static uint _seed = 0x2545F491;
+    static uint _seed;
+    static byte* _shown;             // path of the picture on show, empty = the painted one
 
     static uint Random()
     {
@@ -25,6 +27,145 @@ public static unsafe class Wallpaper
     {
         Sharp = Memory.New<Canvas>();
         *Sharp = Canvas.Create(width, height);
+        Frosted = Memory.New<Canvas>();
+        *Frosted = Canvas.Create(width, height);
+        Small = Memory.New<Canvas>();
+        *Small = Canvas.Create(width / 8, height / 8);
+        _shown = Memory.NewArray<byte>(64);
+        Dusk();
+        Derive();
+    }
+
+    static void Derive()
+    {
+        Paint.Frost(Sharp, Sharp->Bounds, Frosted, 0x100E18, 150);
+        Paint.Surface(Small, Sharp, Sharp->Bounds, Small->Bounds, 0, 0, 255, true);
+    }
+
+    /// Shows what the settings ask for.
+    public static void Apply()
+    {
+        if (Str.Equals(_shown, Config.Wallpaper))
+            return;
+        bool ok = Config.Wallpaper[0] == 0 || Put(Config.Wallpaper);
+        if (!ok) {
+            Refused(Config.Wallpaper);
+            if (_shown[0] == 0)
+                return;
+        }
+        if (!ok || Config.Wallpaper[0] == 0) {
+            Dusk();
+            _shown[0] = 0;
+        }
+        Changed();
+    }
+
+    /// The user gave the desktop a picture: show it and remember it.
+    public static void Choose(byte* path)
+    {
+        if (Str.Length(path) > 62) {
+            Toasts.Say("The path is too long", path, Look.IconPicture);
+            return;
+        }
+        if (!Put(path)) {
+            Refused(path);
+            return;
+        }
+        Memory.Copy(Config.Wallpaper, path, Str.Length(path) + 1);
+        Changed();
+        long r = Config.SaveWallpaper(path);
+        if (r < 0)
+            Toasts.Say("The wallpaper is not remembered", Process.ErrorText(r), Look.IconPicture);
+    }
+
+    static void Refused(byte* path)
+    {
+        byte* text = stackalloc byte[160];
+        Text t = new Text(text, 160);
+        t.Write(path);
+        t.Write(": ");
+        t.Write(Picture.Error);
+        Toasts.Say("The wallpaper cannot be shown", text, Look.IconPicture);
+    }
+
+    static void Changed()
+    {
+        Derive();
+        Bar.NewWallpaper();
+        Compositor.DamageAll();
+    }
+
+    /// The picture over the whole screen, its middle when the shapes differ.
+    static bool Put(byte* path)
+    {
+        Canvas picture = default;
+        if (!Picture.Load(path, &picture))
+            return false;
+        long w = picture.Width, h = picture.Height;
+        if (w * Sharp->Height > h * Sharp->Width)
+            w = h * Sharp->Width / Sharp->Height;
+        else
+            h = w * Sharp->Height / Sharp->Width;
+        w = w < 1 ? 1 : w;
+        h = h < 1 ? 1 : h;
+        Cover(&picture, new Rect((int)(picture.Width - w) / 2, (int)(picture.Height - h) / 2, (int)w, (int)h));
+        picture.Free();
+        Memory.Copy(_shown, path, Str.Length(path) + 1);
+        return true;
+    }
+
+    /// `from` of the picture scaled to Sharp: the average of what falls on a pixel, or a mix of neighbours when it grows.
+    static void Cover(Canvas* p, Rect from)
+    {
+        int width = Sharp->Width, height = Sharp->Height;
+        bool grows = from.W < width;
+        for (int y = 0; y < height; y++) {
+            uint* output = Sharp->Row(y);
+            if (grows) {
+                Grow(p, from, y, output);
+                continue;
+            }
+            int y0 = from.Y + (int)((long)y * from.H / height), y1 = from.Y + (int)((long)(y + 1) * from.H / height);
+            if (y1 <= y0)
+                y1 = y0 + 1;
+            for (int x = 0; x < width; x++) {
+                int x0 = from.X + (int)((long)x * from.W / width), x1 = from.X + (int)((long)(x + 1) * from.W / width);
+                if (x1 <= x0)
+                    x1 = x0 + 1;
+                int r = 0, g = 0, b = 0, n = (x1 - x0) * (y1 - y0);
+                for (int sy = y0; sy < y1; sy++) {
+                    uint* s = p->Row(sy);
+                    for (int sx = x0; sx < x1; sx++) {
+                        r += Color.R(s[sx]);
+                        g += Color.G(s[sx]);
+                        b += Color.B(s[sx]);
+                    }
+                }
+                output[x] = Color.Rgb(r / n, g / n, b / n);
+            }
+        }
+    }
+
+    /// Source position of the middle of pixel `i`, in 1/256 of a pixel, inside the source.
+    static int Place(int i, int size, int of) =>
+        Shell.Clamp((int)((2 * i + 1) * (long)of * 128 / size) - 128, 0, (of - 1) * 256);
+
+    static void Grow(Canvas* p, Rect from, int y, uint* output)
+    {
+        int sy = Place(y, Sharp->Height, from.H), fy = sy & 255;
+        uint* a = p->Row(from.Y + (sy >> 8)) + from.X;
+        uint* b = fy > 0 ? a + p->Stride : a;
+        for (int x = 0; x < Sharp->Width; x++) {
+            int sx = Place(x, Sharp->Width, from.W), fx = sx & 255;
+            int at = sx >> 8, next = fx > 0 ? at + 1 : at;
+            output[x] = Color.Mix(Color.Mix(a[at], a[next], fx), Color.Mix(b[at], b[next], fx), fy);
+        }
+    }
+
+    static void Dusk()
+    {
+        int width = Sharp->Width, height = Sharp->Height;
+        _seed = 0x2545F491;
         Sky(Sharp);
         Stars(Sharp);
         Moon(Sharp, width * 0.655, height * 0.33, height * 0.062);
@@ -32,13 +173,6 @@ public static unsafe class Wallpaper
         SleepingCat(Sharp);
         Ridge(Sharp, 0.905, 0.028, 2.3, 2.4, 0x211B33, 0x191528);
         Ridge(Sharp, 0.965, 0.022, 3.1, 4.4, 0x15121F, 0x110F1A);
-
-        Frosted = Memory.New<Canvas>();
-        *Frosted = Canvas.Create(width, height);
-        Paint.Frost(Sharp, Sharp->Bounds, Frosted, 0x100E18, 150);
-        Small = Memory.New<Canvas>();
-        *Small = Canvas.Create(width / 8, height / 8);
-        Paint.Surface(Small, Sharp, Sharp->Bounds, Small->Bounds, 0, 0, 255, true);
     }
 
     static uint SkyStop(int i) => i switch
